@@ -3,7 +3,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 from sqlalchemy.sql import func
 from typing import List
 import logging
@@ -43,6 +43,22 @@ app.add_middleware(
 @app.get("/")
 def read_root():
     return {"message": "ChitFund API is running", "version": "1.0.0"}
+
+
+@app.get("/health/db")
+def health_db(db: Session = Depends(get_db)):
+    """Run one real query so the keep-alive ping counts as database activity.
+
+    Supabase's free plan pauses a project after a week without database
+    activity. The keep-alive workflow calls this once a day; it also wakes the
+    Render instance on the way. No auth and no data in the response.
+    """
+    try:
+        db.execute(text("select 1"))
+    except Exception:
+        logging.getLogger(__name__).exception("database health check failed")
+        return JSONResponse(status_code=503, content={"database": "unreachable"})
+    return {"database": "ok"}
 
 
 @app.get("/api/chits", response_model=List[ChitFundListResponse])

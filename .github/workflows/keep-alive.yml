@@ -1,30 +1,49 @@
-name: Keep Services Alive
+name: Keep Supabase awake
+
+# Supabase's free plan pauses a project after 7 days without database
+# activity. The old workflow pinged PostgREST with the anon key, but the
+# 2026-09-09 migration revoked anon from the business tables, so every
+# ping got a 401 and the project paused anyway (Nov and Dec 2026).
+#
+# This pings the backend's /health/db route instead. That route runs a real
+# query, so it counts as database activity, and it needs no secrets.
+#
+# It runs daily, so a few late or skipped GitHub cron runs (they are
+# best-effort, and runs at the top of the hour are dropped most often)
+# still stay well inside the 7-day window. It no longer tries to keep
+# Render awake every 10 minutes: GitHub only ran that a couple of times a
+# day, and a free instance kept awake 24/7 would use most of the
+# workspace's 750 free hours.
+#
+# GitHub emails whoever last edited the cron line when a scheduled run
+# fails; check that Actions notifications aren't muted.
 
 on:
   schedule:
-    # Supabase free tier auto-pauses after 7 days with zero DB traffic.
-    - cron: '0 9 */5 * *'
-    # Render free tier spins down after ~15 min idle. Ping every 10 min
-    # to stay comfortably under that.
-    - cron: '*/10 * * * *'
-  workflow_dispatch: {} # manual trigger from the Actions tab, runs both jobs
+    - cron: '17 4 * * *'
+  workflow_dispatch: {}
 
 jobs:
-  ping-supabase:
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '0 9 */5 * *'
+  ping:
     runs-on: ubuntu-latest
     steps:
-      - name: Ping Supabase REST endpoint
+      - name: Ping backend database health
         run: |
-          curl --fail --silent --show-error \
-            "${{ secrets.SUPABASE_URL }}/rest/v1/chit_funds?select=id&limit=1" \
-            -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" \
-            -H "Authorization: Bearer ${{ secrets.SUPABASE_ANON_KEY }}"
-
-  ping-render-backend:
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '*/10 * * * *'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Ping Render backend
-        run: |
-          curl --fail --silent --show-error "https://kuri-backend-0veb.onrender.com/"
+          URL="https://kuri-backend-0veb.onrender.com/health/db"
+          ATTEMPTS=4
+          DELAY=30
+          # A sleeping free Render instance can take about a minute to start.
+          for i in $(seq 1 $ATTEMPTS); do
+            echo "Attempt $i/$ATTEMPTS: $URL"
+            if curl -fsS --max-time 90 "$URL"; then
+              echo
+              echo "Database reachable."
+              exit 0
+            fi
+            if [ "$i" -lt "$ATTEMPTS" ]; then
+              echo "Failed, retrying in ${DELAY}s..."
+              sleep "$DELAY"
+            fi
+          done
+          echo "Database health check failed after $ATTEMPTS attempts."
+          exit 1
