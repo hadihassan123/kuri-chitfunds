@@ -73,6 +73,8 @@ function mapChit(raw: Raw): ChitFund {
     members: Array.isArray(raw.members) ? raw.members.map((m) => mapMember(m as Raw)) : [],
     draws: Array.isArray(raw.draws) ? raw.draws.map((d) => mapDraw(d as Raw)) : [],
     nextDrawAt: raw.next_draw_at as string | undefined,
+    isOrganizer: Boolean(raw.is_organizer ?? raw.isOrganizer),
+    myMemberId: (raw.my_member_id ?? raw.myMemberId ?? undefined) as string | undefined,
   };
 }
 

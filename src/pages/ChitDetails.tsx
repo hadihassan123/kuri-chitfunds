@@ -15,16 +15,16 @@ import { api } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { ChitFund, Payment } from '@/types/chit';
 import { format } from 'date-fns';
-import { supabase } from '@/lib/supabase';
 
-function PaymentsTab({ chit, currentUserId }: { chit: ChitFund; currentUserId: string }) {
+function PaymentsTab({ chit }: { chit: ChitFund }) {
   const [payments, setPayments] = useState<Payment[]>([]);
 
   useEffect(() => {
     api.getPayments(chit.id).then(setPayments).catch(console.error);
   }, [chit.id]);
 
-  const isOrganizer = chit.organizerId === currentUserId;
+  // Member ids are not login ids, so the server tells us who we are in this chit.
+  const isOrganizer = chit.isOrganizer;
   const currentMonthPayments = payments.filter(p => p.month === (chit.currentMonth ?? 1) - 1);
 
   const handlePayUPI = () => {
@@ -61,7 +61,7 @@ function PaymentsTab({ chit, currentUserId }: { chit: ChitFund; currentUserId: s
       ) : (
         currentMonthPayments.map(payment => {
           const member = chit.members.find(m => m.id === payment.member_id);
-          const isOwnPayment = member?.id === currentUserId;
+          const isOwnPayment = !!chit.myMemberId && payment.member_id === chit.myMemberId;
 
           return (
             <div key={payment.id} className="flex items-center justify-between rounded-lg border p-4">
@@ -111,18 +111,11 @@ export default function ChitDetails() {
   const [loading, setLoading] = useState(true);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [drawDialogOpen, setDrawDialogOpen] = useState(false);
-  const [currentUserId, setCurrentUserId] = useState('');
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    supabase?.auth.getUser().then(({ data: { user } }) => {
-      if (user) setCurrentUserId(user.id);
-    });
   }, []);
 
   const loadChit = useCallback(async () => {
@@ -382,7 +375,7 @@ export default function ChitDetails() {
           </TabsContent>
 
           <TabsContent value="payments">
-            <PaymentsTab chit={chit} currentUserId={currentUserId} />
+            <PaymentsTab chit={chit} />
           </TabsContent>
 
           <TabsContent value="history">
