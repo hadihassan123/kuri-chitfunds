@@ -16,27 +16,31 @@ import { toast } from '@/hooks/use-toast';
 import { ChitFund, Payment } from '@/types/chit';
 import { format } from 'date-fns';
 
-function PaymentsTab({ chit }: { chit: ChitFund }) {
-  const [payments, setPayments] = useState<Payment[]>([]);
+interface PaymentsTabProps {
+  chit: ChitFund;
+  month: number | null;
+  payments: Payment[];
+  onChange: () => Promise<void>;
+}
 
-  useEffect(() => {
-    api.getPayments(chit.id).then(setPayments).catch(console.error);
-  }, [chit.id]);
-
+function PaymentsTab({ chit, month, payments, onChange }: PaymentsTabProps) {
   // Member ids are not login ids, so the server tells us who we are in this chit.
+  // Only the organizer confirms payments; the server enforces this too.
   const isOrganizer = chit.isOrganizer;
-  const currentMonthPayments = payments.filter(p => p.month === (chit.currentMonth ?? 1) - 1);
+  const monthPayments = month === null ? [] : payments.filter(p => p.month === month);
+  const paidCount = monthPayments.filter(p => p.is_paid).length;
+  // UPI only moves rupees, so it is offered for INR chits only.
+  const canPayByUpi = !!chit.organizerUpi && chit.currency.toUpperCase() === 'INR';
 
   const handlePayUPI = () => {
-    const upiUrl = `upi://pay?pa=${chit.organizerUpi}&pn=Kuri&am=${chit.monthlyAmount}&cu=INR&tn=Kuri+Month+${(chit.currentMonth ?? 1) - 1}`;
+    const upiUrl = `upi://pay?pa=${chit.organizerUpi}&pn=Kuri&am=${chit.monthlyAmount}&cu=INR&tn=Kuri+Month+${month}`;
     window.location.href = upiUrl;
   };
 
   const handleMarkPaid = async (paymentId: string) => {
     try {
       await api.markPaid(chit.id, paymentId);
-      const updated = await api.getPayments(chit.id);
-      setPayments(updated);
+      await onChange();
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Please try again.';
       toast({ title: 'Failed to mark paid', description: message, variant: 'destructive' });
@@ -46,60 +50,73 @@ function PaymentsTab({ chit }: { chit: ChitFund }) {
   const handleMarkUnpaid = async (paymentId: string) => {
     try {
       await api.markUnpaid(chit.id, paymentId);
-      const updated = await api.getPayments(chit.id);
-      setPayments(updated);
+      await onChange();
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Please try again.';
       toast({ title: 'Failed to mark unpaid', description: message, variant: 'destructive' });
     }
   };
 
+  if (chit.status === 'draft') {
+    return (
+      <p className="text-muted-foreground text-sm">
+        Payments start once all members have joined.
+      </p>
+    );
+  }
+
+  if (monthPayments.length === 0) {
+    return <p className="text-muted-foreground text-sm">No payments for this month yet.</p>;
+  }
+
   return (
     <div className="space-y-4">
-      {currentMonthPayments.length === 0 ? (
-        <p className="text-muted-foreground text-sm">No payments yet. Conduct a draw first.</p>
-      ) : (
-        currentMonthPayments.map(payment => {
-          const member = chit.members.find(m => m.id === payment.member_id);
-          const isOwnPayment = !!chit.myMemberId && payment.member_id === chit.myMemberId;
+      <p className="text-sm text-muted-foreground">
+        Month {month}: {paidCount} of {monthPayments.length} paid.
+        {chit.status === 'active' && ' Every member must pay before this month\'s draw.'}
+        {!isOrganizer && ' The organizer marks payments once the money arrives.'}
+      </p>
+      {monthPayments.map(payment => {
+        const member = chit.members.find(m => m.id === payment.member_id);
+        const isOwnPayment = !!chit.myMemberId && payment.member_id === chit.myMemberId;
 
-          return (
-            <div key={payment.id} className="flex items-center justify-between rounded-lg border p-4">
-              <div>
-                <p className="font-medium">{member?.name}</p>
-                <p className="text-sm text-muted-foreground">
-                  {chit.currency} {payment.amount} — Month {payment.month}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {payment.is_paid ? (
-                  <>
-                    <span className="text-green-600 text-sm font-medium">✓ Paid</span>
-                    {isOrganizer && (
-                      <Button size="sm" variant="ghost" onClick={() => handleMarkUnpaid(payment.id)}>
-                        Undo
-                      </Button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    {isOwnPayment && chit.organizerUpi && (
-                      <Button size="sm" onClick={handlePayUPI}>
-                        Pay via UPI
-                      </Button>
-                    )}
-                    {(isOrganizer || isOwnPayment) && (
-                      <Button size="sm" variant="outline" onClick={() => handleMarkPaid(payment.id)}>
-                        Mark as Paid
-                      </Button>
-                    )}
-                  </>
-                )}
-              </div>
+        return (
+          <div key={payment.id} className="flex items-center justify-between rounded-lg border p-4">
+            <div>
+              <p className="font-medium">{member?.name}</p>
+              <p className="text-sm text-muted-foreground">
+                {chit.currency} {payment.amount} — Month {payment.month}
+              </p>
             </div>
-          );
-        })
-      )}
+            <div className="flex items-center gap-2">
+              {payment.is_paid ? (
+                <>
+                  <span className="text-green-600 text-sm font-medium">✓ Paid</span>
+                  {isOrganizer && (
+                    <Button size="sm" variant="ghost" onClick={() => handleMarkUnpaid(payment.id)}>
+                      Undo
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  {isOrganizer ? (
+                    <Button size="sm" variant="outline" onClick={() => handleMarkPaid(payment.id)}>
+                      Mark as Paid
+                    </Button>
+                  ) : isOwnPayment && canPayByUpi ? (
+                    <Button size="sm" onClick={handlePayUPI}>
+                      Pay via UPI
+                    </Button>
+                  ) : (
+                    <span className="text-sm text-muted-foreground">Unpaid</span>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -108,6 +125,7 @@ export default function ChitDetails() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const [chit, setChit] = useState<ChitFund | null>(null);
+  const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [drawDialogOpen, setDrawDialogOpen] = useState(false);
@@ -137,9 +155,19 @@ export default function ChitDetails() {
     }
   }, [id]);
 
+  const loadPayments = useCallback(async () => {
+    if (!id) return;
+    try {
+      setPayments(await api.getPayments(id));
+    } catch (error: unknown) {
+      console.error('Failed to load payments:', error);
+    }
+  }, [id]);
+
   useEffect(() => {
     loadChit();
-  }, [loadChit]);
+    loadPayments();
+  }, [loadChit, loadPayments]);
 
   if (loading) {
     return (
@@ -204,10 +232,22 @@ export default function ChitDetails() {
     ? Math.max(...chit.draws.map(draw => new Date(draw.drawnAt).getTime()))
     : null;
   const drawEligible = nextDrawAt === null || now >= nextDrawAt;
-  const canDraw =
+  // Month N is collected before month N's draw; a finished chit shows its last month.
+  const paymentMonth =
+    chit.status === 'active' ? chit.currentMonth
+    : chit.status === 'completed' ? chit.durationMonths
+    : null;
+  const paidMemberIds = new Set(
+    payments.filter(p => p.month === paymentMonth && p.is_paid).map(p => p.member_id)
+  );
+  const unpaidMembers = chit.members.filter(m => !paidMemberIds.has(m.id));
+  const allPaid = unpaidMembers.length === 0;
+  const drawOpen =
+    chit.isOrganizer &&
     chit.status === 'active' &&
     (chit.currentMonth ?? 0) <= chit.durationMonths &&
     drawEligible;
+  const canDraw = drawOpen && allPaid;
   const membersNeeded = chit.totalMembers - chit.members.length;
 
   return (
@@ -263,8 +303,12 @@ export default function ChitDetails() {
                 </Button>
               </>
             )}
-            {canDraw && (
-              <Button onClick={() => setDrawDialogOpen(true)}>
+            {drawOpen && (
+              <Button
+                onClick={() => setDrawDialogOpen(true)}
+                disabled={!canDraw}
+                title={canDraw ? undefined : 'Every member must be marked paid first'}
+              >
                 <PlayCircle className="mr-2 h-4 w-4" />
                 Conduct Draw
               </Button>
@@ -297,6 +341,17 @@ export default function ChitDetails() {
               The previous draw was completed on {format(new Date(lastDrawAt!), 'PPp')}.
               The next draw becomes available after the strict 30-day waiting period,
               on {format(new Date(nextDrawAt), 'PPp')}.
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {drawOpen && !allPaid && (
+          <Alert className="mb-6">
+            <Info className="h-4 w-4" />
+            <AlertTitle>Waiting on month {paymentMonth} payments</AlertTitle>
+            <AlertDescription>
+              The draw opens once every member is marked paid. Still unpaid:{' '}
+              {unpaidMembers.map(m => m.name).join(', ')}.
             </AlertDescription>
           </Alert>
         )}
@@ -375,7 +430,12 @@ export default function ChitDetails() {
           </TabsContent>
 
           <TabsContent value="payments">
-            <PaymentsTab chit={chit} />
+            <PaymentsTab
+              chit={chit}
+              month={paymentMonth}
+              payments={payments}
+              onChange={loadPayments}
+            />
           </TabsContent>
 
           <TabsContent value="history">
@@ -388,14 +448,20 @@ export default function ChitDetails() {
         open={addMemberOpen}
         onOpenChange={setAddMemberOpen}
         chitId={chit.id}
-        onSuccess={loadChit}
+        onSuccess={() => {
+          loadChit();
+          loadPayments();
+        }}
       />
 
       <DrawDialog
         open={drawDialogOpen}
         onOpenChange={setDrawDialogOpen}
         chit={chit}
-        onSuccess={loadChit}
+        onSuccess={() => {
+          loadChit();
+          loadPayments();
+        }}
       />
     </div>
   );

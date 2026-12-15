@@ -1,5 +1,6 @@
 from database import get_db
 from models import Member, ChitFund, DrawResult
+from test_draw_guard import pay_month
 from auth import get_current_user_id
 from main import app
 
@@ -45,6 +46,26 @@ def test_create_activate_draw_and_payments_flow(client, test_db):
     assert response.json()["status"] == "active"
     assert response.json()["current_month"] == 1
 
+    # Month 1 contributions open as soon as the chit is active.
+    response = client.get(f"/api/chits/{chit_id}/payments")
+    assert response.status_code == 200
+    payments = response.json()
+    assert len(payments) == 3
+    assert {payment["month"] for payment in payments} == {1}
+    assert all(payment["is_paid"] is False for payment in payments)
+
+    # The draw waits until every member has paid for month 1.
+    response = client.post(
+        f"/api/chits/{chit_id}/draw",
+        json={"expected_month": 1},
+    )
+    assert response.status_code == 409
+    assert "Member 1" in response.json()["detail"]
+
+    for payment in payments:
+        marked = client.patch(f"/api/chits/{chit_id}/payments/{payment['id']}/mark-paid")
+        assert marked.status_code == 200
+
     response = client.post(
         f"/api/chits/{chit_id}/draw",
         json={"expected_month": 1},
@@ -54,12 +75,12 @@ def test_create_activate_draw_and_payments_flow(client, test_db):
     assert draw["month"] == 1
     assert draw["winner_name"] == "Organizer"
 
+    # Month 2 contributions open right after the month 1 draw.
     response = client.get(f"/api/chits/{chit_id}/payments")
-    assert response.status_code == 200
     payments = response.json()
-    assert len(payments) == 3
-    assert {payment["month"] for payment in payments} == {1}
-    assert all(payment["is_paid"] is False for payment in payments)
+    assert len(payments) == 6
+    assert all(p["is_paid"] for p in payments if p["month"] == 1)
+    assert not any(p["is_paid"] for p in payments if p["month"] == 2)
 
 
 def test_stale_draw_request_cannot_advance_to_next_month(client, test_db):
@@ -85,6 +106,7 @@ def test_stale_draw_request_cannot_advance_to_next_month(client, test_db):
         },
     )
     assert response.status_code == 200
+    pay_month(test_db, chit_id, 1)
 
     first = client.post(
         f"/api/chits/{chit_id}/draw",

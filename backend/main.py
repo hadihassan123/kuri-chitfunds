@@ -4,6 +4,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql import func
 from typing import List
 import logging
@@ -51,6 +52,63 @@ def with_viewer(chit: ChitFund, user_id: str) -> ChitFund:
     return chit
 
 
+def open_month(chit: ChitFund):
+    """The month whose contributions are being collected, or None.
+
+    Month N's contributions are collected before month N's draw, so the open
+    month is the chit's current month while it is active.
+    """
+    if chit.status != ChitStatus.ACTIVE:
+        return None
+    if not 1 <= (chit.current_month or 0) <= chit.duration_months:
+        return None
+    return chit.current_month
+
+
+def add_missing_month_payments(chit: ChitFund, db: Session) -> bool:
+    """Add an unpaid row for every member who has none for the open month.
+
+    Returns True when rows were added. The caller commits.
+    """
+    month = open_month(chit)
+    if month is None:
+        return False
+    db.flush()
+    member_ids = [m_id for (m_id,) in db.query(Member.id).filter(Member.chit_fund_id == chit.id)]
+    have = {
+        m_id for (m_id,) in db.query(Payment.member_id).filter(
+            Payment.chit_fund_id == chit.id,
+            Payment.month == month,
+        )
+    }
+    missing = [m_id for m_id in member_ids if m_id not in have]
+    for member_id in missing:
+        db.add(Payment(
+            chit_fund_id=chit.id,
+            member_id=member_id,
+            month=month,
+            amount=chit.monthly_amount,
+            is_paid=False,
+        ))
+    return bool(missing)
+
+
+def with_open_month_payments(chit: ChitFund, db: Session) -> ChitFund:
+    """Make sure the open month has a payment row per member before reading.
+
+    Chits that were drawn before payments moved ahead of the draw have no rows
+    for their open month yet, so they are filled in the first time they are read.
+    Two readers can race to add the same rows; the unique key keeps one set.
+    """
+    if add_missing_month_payments(chit, db):
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        db.refresh(chit)
+    return chit
+
+
 @app.get("/")
 def read_root():
     return {"message": "ChitFund API is running", "version": "1.0.0"}
@@ -80,7 +138,7 @@ def get_chits(user_id: str = Depends(get_current_user_id), db: Session = Depends
             ChitFund.id.in_(db.query(Member.chit_fund_id).filter(Member.user_id == user_id))
         )
     ).all()
-    return [with_viewer(chit, user_id) for chit in chits]
+    return [with_viewer(with_open_month_payments(chit, db), user_id) for chit in chits]
 
 
 @app.get("/api/invites/{chit_id}", response_model=PublicInviteResponse)
@@ -110,7 +168,8 @@ def get_public_invite(chit_id: str, db: Session = Depends(get_db)):
 
 @app.get("/api/chits/{chit_id}", response_model=ChitFundResponse)
 def get_chit(chit_id: str, user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)):
-    return with_viewer(get_chit_for_user(chit_id, user_id, db), user_id)
+    chit = with_open_month_payments(get_chit_for_user(chit_id, user_id, db), db)
+    return with_viewer(chit, user_id)
 
 
 @app.get("/api/memberships/pending", response_model=List[MembershipClaimResponse])
@@ -242,6 +301,8 @@ def add_member(chit_id: str, payload: MemberCreate, user_id: str = Depends(get_c
     if len(chit.members) + 1 >= chit.total_members:
         chit.status = ChitStatus.ACTIVE
         chit.current_month = 1
+        # Month 1 contributions are collected before the first draw.
+        add_missing_month_payments(chit, db)
 
     db.commit()
     db.refresh(member)
@@ -346,7 +407,26 @@ def conduct_draw(chit_id: str, payload: DrawRequest, user_id: str = Depends(get_
                 ),
             )
 
+    # Every member must have paid this month's contribution before its draw.
+    # Rows are added here too, so a chit with missing rows cannot slip through.
+    add_missing_month_payments(chit, db)
+    db.flush()
     members = db.query(Member).filter(Member.chit_fund_id == chit_id).with_for_update().all()
+    paid_ids = {
+        m_id for (m_id,) in db.query(Payment.member_id).filter(
+            Payment.chit_fund_id == chit_id,
+            Payment.month == month,
+            Payment.is_paid.is_(True),
+        )
+    }
+    unpaid = [m for m in members if m.id not in paid_ids]
+    if unpaid:
+        names = ", ".join(m.name for m in unpaid)
+        raise HTTPException(
+            status_code=409,
+            detail=f"Every member must pay for month {month} before the draw. Still unpaid: {names}",
+        )
+
     eligible = [m for m in members if not m.has_won]
     if not eligible:
         raise HTTPException(status_code=400, detail="No eligible members")
@@ -374,24 +454,12 @@ def conduct_draw(chit_id: str, payload: DrawRequest, user_id: str = Depends(get_
     draw_result = DrawResult(chit_fund_id=chit.id, month=chit.current_month, winner_id=winner.id, winner_name=winner.name)
     db.add(draw_result)
 
-    for member in members:
-        existing = db.query(Payment).filter(
-            Payment.chit_fund_id == chit_id,
-            Payment.member_id == member.id,
-            Payment.month == month,
-        ).first()
-        if not existing:
-            db.add(Payment(
-                chit_fund_id=chit.id,
-                member_id=member.id,
-                month=month,
-                amount=chit.monthly_amount,
-                is_paid=False,
-            ))
-
     chit.current_month += 1
     if chit.current_month > chit.duration_months:
         chit.status = ChitStatus.COMPLETED
+    else:
+        # Open the next month's contributions straight away.
+        add_missing_month_payments(chit, db)
 
     db.commit()
     db.refresh(draw_result)
@@ -400,26 +468,21 @@ def conduct_draw(chit_id: str, payload: DrawRequest, user_id: str = Depends(get_
 
 @app.get("/api/chits/{chit_id}/payments", response_model=List[PaymentResponse])
 def get_payments(chit_id: str, user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)):
-    chit = get_chit_for_user(chit_id, user_id, db)
+    chit = with_open_month_payments(get_chit_for_user(chit_id, user_id, db), db)
     return chit.payments
 
 
 @app.patch("/api/chits/{chit_id}/payments/{payment_id}/mark-paid")
 def mark_paid(chit_id: str, payment_id: str, user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)):
-    chit = db.query(ChitFund).filter(ChitFund.id == chit_id).with_for_update().first()
-    if not chit:
-        raise HTTPException(status_code=404, detail="Chit fund not found")
+    # Only the organizer confirms money arrived. Members pay (for example by
+    # UPI) and the organizer marks it, so nobody can mark themselves paid.
+    require_chit_organizer(chit_id, user_id, db)
     payment = db.query(Payment).filter(Payment.id == payment_id, Payment.chit_fund_id == chit_id).with_for_update().first()
     if not payment:
         raise HTTPException(status_code=404, detail="Payment not found")
-    is_organizer = chit.user_id == user_id
-    member = db.query(Member).filter(Member.id == payment.member_id, Member.chit_fund_id == chit_id).with_for_update().first()
-    is_own_payment = member is not None and member.user_id == user_id
-    if not is_organizer and not is_own_payment:
-        raise HTTPException(status_code=403, detail="Not authorized")
     payment.is_paid = True
     payment.paid_at = func.now()
-    payment.marked_by = "organizer" if is_organizer else "member"
+    payment.marked_by = "organizer"
     db.commit()
     db.refresh(payment)
     return payment
