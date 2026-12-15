@@ -27,14 +27,29 @@ def test_payment_mutations_preserve_authorization_and_state(client, test_db):
     test_db.commit()
     payment_id = payment.id
 
+    # A member cannot mark even their own payment as paid.
     set_authenticated_user("member-2")
+    self_marked = client.patch(
+        f"/api/chits/{chit_id}/payments/{payment_id}/mark-paid"
+    )
+    assert self_marked.status_code == 403
+    test_db.refresh(payment)
+    assert payment.is_paid is False
+
+    set_authenticated_user("organizer-1")
     paid = client.patch(
         f"/api/chits/{chit_id}/payments/{payment_id}/mark-paid"
     )
     assert paid.status_code == 200
     assert paid.json()["is_paid"] is True
-    assert paid.json()["marked_by"] == "member"
+    assert paid.json()["marked_by"] == "organizer"
     assert paid.json()["paid_at"] is not None
+
+    set_authenticated_user("member-2")
+    member_undo = client.patch(
+        f"/api/chits/{chit_id}/payments/{payment_id}/mark-unpaid"
+    )
+    assert member_undo.status_code == 403
 
     set_authenticated_user("organizer-1")
     unpaid = client.patch(
