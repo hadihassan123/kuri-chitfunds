@@ -40,6 +40,17 @@ app.add_middleware(
 )
 
 
+def with_viewer(chit: ChitFund, user_id: str) -> ChitFund:
+    """Attach who the caller is in this chit, for the response only.
+
+    Member ids and the organizer id are row ids, not Supabase user ids, so the
+    client cannot work this out by comparing ids itself.
+    """
+    chit.is_organizer = chit.user_id == user_id
+    chit.my_member_id = next((m.id for m in chit.members if m.user_id == user_id), None)
+    return chit
+
+
 @app.get("/")
 def read_root():
     return {"message": "ChitFund API is running", "version": "1.0.0"}
@@ -69,7 +80,7 @@ def get_chits(user_id: str = Depends(get_current_user_id), db: Session = Depends
             ChitFund.id.in_(db.query(Member.chit_fund_id).filter(Member.user_id == user_id))
         )
     ).all()
-    return chits
+    return [with_viewer(chit, user_id) for chit in chits]
 
 
 @app.get("/api/invites/{chit_id}", response_model=PublicInviteResponse)
@@ -99,7 +110,7 @@ def get_public_invite(chit_id: str, db: Session = Depends(get_db)):
 
 @app.get("/api/chits/{chit_id}", response_model=ChitFundResponse)
 def get_chit(chit_id: str, user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)):
-    return get_chit_for_user(chit_id, user_id, db)
+    return with_viewer(get_chit_for_user(chit_id, user_id, db), user_id)
 
 
 @app.get("/api/memberships/pending", response_model=List[MembershipClaimResponse])
@@ -191,7 +202,7 @@ def create_chit(payload: ChitFundCreate, user_id: str = Depends(get_current_user
 
     db.commit()
     db.refresh(chit)
-    return chit
+    return with_viewer(chit, user_id)
 
 
 @app.post("/api/chits/{chit_id}/members", response_model=MemberResponse)

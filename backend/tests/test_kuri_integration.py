@@ -131,3 +131,40 @@ def test_public_invite_preview_does_not_require_auth_or_expose_member_data(clien
     assert "payments" not in data
     assert "draws" not in data
     app.dependency_overrides[get_current_user_id] = lambda: "organizer-1"
+
+
+def test_chit_response_tells_caller_their_role(client, test_db):
+    """Member ids are not login ids, so the server must say who the caller is."""
+    response = client.post("/api/chits", json={
+        "name": "Viewer Kuri",
+        "monthly_amount": 500,
+        "currency": "INR",
+        "total_members": 3,
+        "organizer_name": "Organizer",
+        "organizer_email": "organizer@example.com",
+        "organizer_country": "IN",
+    })
+    assert response.status_code == 200
+    chit = response.json()
+    assert chit["is_organizer"] is True
+    assert chit["my_member_id"] == chit["organizer_id"]
+
+    member_response = client.post(
+        f"/api/chits/{chit['id']}/members",
+        json={"name": "Member", "email": "member@example.com", "country": "IN"},
+    )
+    member_id = member_response.json()["id"]
+    member = test_db.query(Member).filter(Member.id == member_id).first()
+    member.user_id = "member-1"
+    test_db.commit()
+
+    app.dependency_overrides[get_current_user_id] = lambda: "member-1"
+    try:
+        as_member = client.get(f"/api/chits/{chit['id']}").json()
+        assert as_member["is_organizer"] is False
+        assert as_member["my_member_id"] == member_id
+
+        listed = client.get("/api/chits").json()
+        assert [c["my_member_id"] for c in listed] == [member_id]
+    finally:
+        app.dependency_overrides[get_current_user_id] = lambda: "organizer-1"

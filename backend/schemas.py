@@ -116,6 +116,10 @@ class ChitFundResponse(BaseModel):
     draws: List[DrawResultResponse]
     payments: List[PaymentResponse]
     next_draw_at: Optional[datetime] = None
+    # Viewer-specific fields: the member ids above are not Supabase user ids,
+    # so the client needs the server to say who the caller is in this chit.
+    is_organizer: bool = False
+    my_member_id: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -138,3 +142,5 @@ class ChitFundListResponse(BaseModel):
     members: List[MemberResponse]
     draws: List[DrawResultResponse]
     payments: List[PaymentResponse]
+    is_organizer: bool = False
+    my_member_id: Optional[str] = None

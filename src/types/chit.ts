@@ -51,6 +51,10 @@ export interface ChitFund {
   nextDrawAt?: string;
   status: 'draft' | 'active' | 'completed';
   createdAt: string;
+  /** True when the signed-in user organizes this chit (set by the server). */
+  isOrganizer: boolean;
+  /** The signed-in user's member id in this chit, if they are a member (set by the server). */
+  myMemberId?: string;
 }
 
 export interface CreateChitPayload {
