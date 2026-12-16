@@ -6,6 +6,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Header } from '@/components/Header';
 import { MembersList } from '@/components/MembersList';
 import { DrawHistory } from '@/components/DrawHistory';
@@ -57,14 +61,6 @@ function PaymentsTab({ chit, month, payments, onChange }: PaymentsTabProps) {
     }
   };
 
-  if (chit.status === 'draft') {
-    return (
-      <p className="text-muted-foreground text-sm">
-        Payments start once all members have joined.
-      </p>
-    );
-  }
-
   if (monthPayments.length === 0) {
     return <p className="text-muted-foreground text-sm">No payments for this month yet.</p>;
   }
@@ -74,6 +70,8 @@ function PaymentsTab({ chit, month, payments, onChange }: PaymentsTabProps) {
       <p className="text-sm text-muted-foreground">
         Month {month}: {paidCount} of {monthPayments.length} paid.
         {chit.status === 'active' && ' Every member must pay before this month\'s draw.'}
+        {chit.status === 'draft' && isOrganizer &&
+          ' Once everyone who has joined is marked paid, you can start the chit without waiting for the rest.'}
         {!isOrganizer && ' The organizer marks payments once the money arrives.'}
       </p>
       {monthPayments.map(payment => {
@@ -130,6 +128,8 @@ export default function ChitDetails() {
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [drawDialogOpen, setDrawDialogOpen] = useState(false);
   const [drawingAnyway, setDrawingAnyway] = useState(false);
+  const [startConfirmOpen, setStartConfirmOpen] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -234,10 +234,11 @@ export default function ChitDetails() {
     : null;
   const drawEligible = nextDrawAt === null || now >= nextDrawAt;
   // Month N is collected before month N's draw; a finished chit shows its last month.
+  // A draft collects month 1 from members as they join.
   const paymentMonth =
     chit.status === 'active' ? chit.currentMonth
     : chit.status === 'completed' ? chit.durationMonths
-    : null;
+    : 1;
   const paidPayments = payments.filter(p => p.month === paymentMonth && p.is_paid);
   const paidMemberIds = new Set(paidPayments.map(p => p.member_id));
   const unpaidMembers = chit.members.filter(m => !paidMemberIds.has(m.id));
@@ -253,6 +254,31 @@ export default function ChitDetails() {
   const canDraw = drawOpen && allPaid;
   const canDrawAnyway = drawOpen && !allPaid && paidPayments.length > 0;
   const membersNeeded = chit.totalMembers - chit.members.length;
+  // The organizer can start a draft early with the members who have joined,
+  // once each of them is marked paid for month 1. The server checks this too.
+  const canStartEarly =
+    chit.isOrganizer &&
+    chit.status === 'draft' &&
+    chit.members.length >= 2 &&
+    membersNeeded > 0 &&
+    allPaid;
+  const earlyPot = chit.monthlyAmount * chit.members.length;
+
+  const handleStart = async () => {
+    setStarting(true);
+    try {
+      await api.startChit(chit.id);
+      toast({ title: 'Chit started', description: `${chit.members.length} members, month 1 is open for the draw.` });
+      setStartConfirmOpen(false);
+      await loadChit();
+      await loadPayments();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Please try again.';
+      toast({ title: 'Could not start the chit', description: message, variant: 'destructive' });
+    } finally {
+      setStarting(false);
+    }
+  };
 
   return (
     <div className="min-h-screen bg-background">
@@ -307,6 +333,12 @@ export default function ChitDetails() {
                 </Button>
               </>
             )}
+            {canStartEarly && (
+              <Button onClick={() => setStartConfirmOpen(true)}>
+                <PlayCircle className="mr-2 h-4 w-4" />
+                Start chit
+              </Button>
+            )}
             {drawOpen && (
               <Button
                 onClick={() => {
@@ -336,6 +368,9 @@ export default function ChitDetails() {
             <AlertDescription>
               {membersNeeded} more member{membersNeeded > 1 ? 's' : ''} needed to start the chit.
               Once all {chit.totalMembers} members join, the chit will automatically become active.
+              {chit.isOrganizer && (canStartEarly
+                ? ' Everyone who has joined is paid for month 1, so you can start now with them.'
+                : ' To start sooner, mark everyone who has joined as paid in the Payments tab, then use Start chit.')}
             </AlertDescription>
           </Alert>
         )}
@@ -454,7 +489,13 @@ export default function ChitDetails() {
           </TabsList>
 
           <TabsContent value="members">
-            <MembersList chit={chit} onUpdate={loadChit} />
+            <MembersList
+              chit={chit}
+              onUpdate={() => {
+                loadChit();
+                loadPayments();
+              }}
+            />
           </TabsContent>
 
           <TabsContent value="payments">
@@ -471,6 +512,33 @@ export default function ChitDetails() {
           </TabsContent>
         </Tabs>
       </main>
+
+      <AlertDialog open={startConfirmOpen} onOpenChange={setStartConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Start with {chit.members.length} members?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The chit becomes {chit.members.length} members over {chit.members.length} months instead
+              of {chit.totalMembers}. Each month's pot becomes {getCurrencySymbol(chit.currency)}
+              {earlyPot.toLocaleString()} instead of {getCurrencySymbol(chit.currency)}
+              {totalValue.toLocaleString()}. The {membersNeeded} open place{membersNeeded > 1 ? 's' : ''} close,
+              so nobody else can join. Month 1 payments already marked stay paid.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={starting}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={starting}
+              onClick={(event) => {
+                event.preventDefault();
+                handleStart();
+              }}
+            >
+              {starting ? 'Starting…' : 'Start chit'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AddMemberDialog
         open={addMemberOpen}

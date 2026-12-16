@@ -234,6 +234,10 @@ export const api = {
     }));
   },
 
+  async startChit(chitId: string): Promise<ChitFund> {
+    return mapChit(await apiFetch<Raw>(`/api/chits/${chitId}/start`, { method: 'POST' }));
+  },
+
   async getPayments(chitId: string): Promise<Payment[]> {
     return apiFetch<Payment[]>(`/api/chits/${chitId}/payments`);
   },

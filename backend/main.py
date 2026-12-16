@@ -56,8 +56,12 @@ def open_month(chit: ChitFund):
     """The month whose contributions are being collected, or None.
 
     Month N's contributions are collected before month N's draw, so the open
-    month is the chit's current month while it is active.
+    month is the chit's current month while it is active. A draft chit already
+    collects month 1 from the members who have joined, so the organizer can
+    start it early once they have all paid.
     """
+    if chit.status == ChitStatus.DRAFT:
+        return 1
     if chit.status != ChitStatus.ACTIVE:
         return None
     if not 1 <= (chit.current_month or 0) <= chit.duration_months:
@@ -258,6 +262,8 @@ def create_chit(payload: ChitFundCreate, user_id: str = Depends(get_current_user
         user_id=user_id,
     )
     db.add(organizer)
+    # The organizer pays month 1 too, so their row opens with the chit.
+    add_missing_month_payments(chit, db)
 
     db.commit()
     db.refresh(chit)
@@ -301,12 +307,61 @@ def add_member(chit_id: str, payload: MemberCreate, user_id: str = Depends(get_c
     if len(chit.members) + 1 >= chit.total_members:
         chit.status = ChitStatus.ACTIVE
         chit.current_month = 1
-        # Month 1 contributions are collected before the first draw.
-        add_missing_month_payments(chit, db)
+    # Month 1 contributions are collected before the first draw, from each
+    # member as they join. Payments already marked on the draft carry over.
+    add_missing_month_payments(chit, db)
 
     db.commit()
     db.refresh(member)
     return member
+
+
+@app.post("/api/chits/{chit_id}/start", response_model=ChitFundResponse)
+def start_chit(chit_id: str, user_id: str = Depends(get_current_user_id), db: Session = Depends(get_db)):
+    """Start a draft chit with the members who have joined so far.
+
+    Only the organizer can do this, and only once every joined member is
+    marked paid for month 1. The chit shrinks to the joined members: one draw
+    per member, so the duration and each month's pot shrink with it, and the
+    remaining open places close.
+    """
+    require_chit_organizer(chit_id, user_id, db)
+    chit = db.query(ChitFund).filter(ChitFund.id == chit_id).with_for_update().first()
+    if not chit:
+        raise HTTPException(status_code=404, detail="Chit fund not found")
+    if chit.user_id != user_id:
+        raise HTTPException(status_code=403, detail="Organizer only")
+    if chit.status != ChitStatus.DRAFT:
+        raise HTTPException(status_code=409, detail="This chit has already started")
+
+    add_missing_month_payments(chit, db)
+    db.flush()
+    members = db.query(Member).filter(Member.chit_fund_id == chit.id).all()
+    if len(members) < 2:
+        raise HTTPException(status_code=409, detail="A chit needs at least 2 members to start")
+
+    paid_ids = {
+        m_id for (m_id,) in db.query(Payment.member_id).filter(
+            Payment.chit_fund_id == chit.id,
+            Payment.month == 1,
+            Payment.is_paid.is_(True),
+        )
+    }
+    unpaid = [m for m in members if m.id not in paid_ids]
+    if unpaid:
+        names = ", ".join(m.name for m in unpaid)
+        raise HTTPException(
+            status_code=409,
+            detail=f"Every joined member must pay for month 1 before the chit starts. Still unpaid: {names}",
+        )
+
+    chit.total_members = len(members)
+    chit.duration_months = len(members)
+    chit.status = ChitStatus.ACTIVE
+    chit.current_month = 1
+    db.commit()
+    db.refresh(chit)
+    return with_viewer(chit, user_id)
 
 
 @app.delete("/api/chits/{chit_id}/members/{member_id}")
