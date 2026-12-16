@@ -22,6 +22,11 @@ export interface DrawResult {
   winnerId: string;
   winnerName: string;
   drawnAt: string;
+  /** What the winner received. Missing for draws made before it was recorded. */
+  potAmount?: number;
+  paidCount?: number;
+  /** True when the organizer drew before every member had paid. */
+  drawnWithUnpaid: boolean;
 }
 
 export interface Payment {
