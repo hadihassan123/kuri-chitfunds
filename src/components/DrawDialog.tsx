@@ -20,9 +20,14 @@ interface DrawDialogProps {
   onOpenChange: (open: boolean) => void;
   chit: ChitFund;
   onSuccess: () => void;
+  /**
+   * Set when the organizer chose to draw before everyone paid. The pot is
+   * only what was paid; the server checks it still matches before drawing.
+   */
+  drawAnyway?: { pot: number; paidCount: number; unpaidNames: string[] };
 }
 
-export function DrawDialog({ open, onOpenChange, chit, onSuccess }: DrawDialogProps) {
+export function DrawDialog({ open, onOpenChange, chit, onSuccess, drawAnyway }: DrawDialogProps) {
   const [eligibleMembers, setEligibleMembers] = useState<Member[]>([]);
   const [isSpinning, setIsSpinning] = useState(false);
   const [winner, setWinner] = useState<Member | null>(null);
@@ -68,7 +73,11 @@ export function DrawDialog({ open, onOpenChange, chit, onSuccess }: DrawDialogPr
         throw new Error('All draws have already been completed');
       }
 
-      const result = await api.conductDraw(chit.id, latestChit.currentMonth);
+      const result = await api.conductDraw(
+        chit.id,
+        latestChit.currentMonth,
+        drawAnyway ? { allowUnpaid: true, expectedPot: drawAnyway.pot } : {},
+      );
       const winningMember = latestEligibleMembers.find(m => m.id === result.winnerId);
       
       if (!winningMember) {
@@ -128,6 +137,18 @@ export function DrawDialog({ open, onOpenChange, chit, onSuccess }: DrawDialogPr
           <DialogDescription id="draw-instructions">
             Spin the wheel to select this month's winner. The selected winner will also be announced for screen readers.
           </DialogDescription>
+          {drawAnyway && !showResult && (
+            <div className="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm">
+              <p className="font-medium">
+                Drawing with {drawAnyway.paidCount} of {chit.members.length} paid
+              </p>
+              <p className="text-muted-foreground">
+                The winner gets {getCurrencySymbol(chit.currency)}{drawAnyway.pot.toLocaleString()} instead
+                of {getCurrencySymbol(chit.currency)}{(chit.monthlyAmount * chit.totalMembers).toLocaleString()}.
+                Still unpaid: {drawAnyway.unpaidNames.join(', ')}.
+              </p>
+            </div>
+          )}
         </DialogHeader>
 
         <div className="flex flex-col items-center py-6">
@@ -160,7 +181,7 @@ export function DrawDialog({ open, onOpenChange, chit, onSuccess }: DrawDialogPr
                     </div>
                     <p className="text-2xl font-bold text-primary">{winner.name}</p>
                     <p className="text-muted-foreground">
-                      Wins {getCurrencySymbol(chit.currency)}{(chit.monthlyAmount * chit.totalMembers).toLocaleString()}
+                      Wins {getCurrencySymbol(chit.currency)}{(drawResult.potAmount ?? chit.monthlyAmount * chit.totalMembers).toLocaleString()}
                     </p>
                     <p className="text-sm text-muted-foreground mt-1">
                       Month {drawResult.month} of {chit.durationMonths}

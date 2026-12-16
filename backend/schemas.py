@@ -67,6 +67,11 @@ class MembershipClaimResponse(BaseModel):
 
 class DrawRequest(BaseModel):
     expected_month: int = Field(ge=1)
+    # Organizer chose to draw although some members have not paid.
+    allow_unpaid: bool = False
+    # The pot the organizer was shown. If payments changed since, the draw
+    # is refused so they never confirm one amount and pay out another.
+    expected_pot: Optional[int] = Field(default=None, ge=0)
 
 
 class DrawResultResponse(BaseModel):
@@ -75,6 +80,9 @@ class DrawResultResponse(BaseModel):
     winner_id: str
     winner_name: str
     drawn_at: datetime
+    pot_amount: Optional[int] = None
+    paid_count: Optional[int] = None
+    drawn_with_unpaid: bool = False
 
     class Config:
         from_attributes = True

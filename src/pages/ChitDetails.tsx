@@ -129,6 +129,7 @@ export default function ChitDetails() {
   const [loading, setLoading] = useState(true);
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [drawDialogOpen, setDrawDialogOpen] = useState(false);
+  const [drawingAnyway, setDrawingAnyway] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -237,17 +238,20 @@ export default function ChitDetails() {
     chit.status === 'active' ? chit.currentMonth
     : chit.status === 'completed' ? chit.durationMonths
     : null;
-  const paidMemberIds = new Set(
-    payments.filter(p => p.month === paymentMonth && p.is_paid).map(p => p.member_id)
-  );
+  const paidPayments = payments.filter(p => p.month === paymentMonth && p.is_paid);
+  const paidMemberIds = new Set(paidPayments.map(p => p.member_id));
   const unpaidMembers = chit.members.filter(m => !paidMemberIds.has(m.id));
   const allPaid = unpaidMembers.length === 0;
+  // If the organizer draws before everyone pays, the pot is only what was paid.
+  // The server works this out too and refuses the draw if it no longer matches.
+  const paidPot = paidPayments.reduce((sum, p) => sum + p.amount, 0);
   const drawOpen =
     chit.isOrganizer &&
     chit.status === 'active' &&
     (chit.currentMonth ?? 0) <= chit.durationMonths &&
     drawEligible;
   const canDraw = drawOpen && allPaid;
+  const canDrawAnyway = drawOpen && !allPaid && paidPayments.length > 0;
   const membersNeeded = chit.totalMembers - chit.members.length;
 
   return (
@@ -305,7 +309,10 @@ export default function ChitDetails() {
             )}
             {drawOpen && (
               <Button
-                onClick={() => setDrawDialogOpen(true)}
+                onClick={() => {
+                  setDrawingAnyway(false);
+                  setDrawDialogOpen(true);
+                }}
                 disabled={!canDraw}
                 title={canDraw ? undefined : 'Every member must be marked paid first'}
               >
@@ -350,8 +357,29 @@ export default function ChitDetails() {
             <Info className="h-4 w-4" />
             <AlertTitle>Waiting on month {paymentMonth} payments</AlertTitle>
             <AlertDescription>
-              The draw opens once every member is marked paid. Still unpaid:{' '}
-              {unpaidMembers.map(m => m.name).join(', ')}.
+              <p>
+                The draw opens once every member is marked paid. Still unpaid:{' '}
+                {unpaidMembers.map(m => m.name).join(', ')}.
+              </p>
+              {canDrawAnyway && (
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setDrawingAnyway(true);
+                      setDrawDialogOpen(true);
+                    }}
+                  >
+                    Draw anyway
+                  </Button>
+                  <span className="text-sm text-muted-foreground">
+                    The pot would be {getCurrencySymbol(chit.currency)}{paidPot.toLocaleString()}
+                    {' '}({paidPayments.length} of {chit.members.length} paid) instead
+                    of {getCurrencySymbol(chit.currency)}{totalValue.toLocaleString()}.
+                  </span>
+                </div>
+              )}
             </AlertDescription>
           </Alert>
         )}
@@ -458,6 +486,11 @@ export default function ChitDetails() {
         open={drawDialogOpen}
         onOpenChange={setDrawDialogOpen}
         chit={chit}
+        drawAnyway={drawingAnyway ? {
+          pot: paidPot,
+          paidCount: paidPayments.length,
+          unpaidNames: unpaidMembers.map(m => m.name),
+        } : undefined}
         onSuccess={() => {
           loadChit();
           loadPayments();

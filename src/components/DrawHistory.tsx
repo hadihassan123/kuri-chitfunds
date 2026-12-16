@@ -82,9 +82,13 @@ export function DrawHistory({ chit }: DrawHistoryProps) {
                 </div>
                 <div className="text-right">
                   <p className="font-bold text-primary">
-                    {getCurrencySymbol(chit.currency)}{totalValue.toLocaleString()}
+                    {getCurrencySymbol(chit.currency)}{(draw.potAmount ?? totalValue).toLocaleString()}
                   </p>
-                  <p className="text-sm text-muted-foreground">Won</p>
+                  <p className="text-sm text-muted-foreground">
+                    {draw.drawnWithUnpaid && draw.paidCount !== undefined
+                      ? `Won, ${draw.paidCount} of ${chit.totalMembers} paid`
+                      : 'Won'}
+                  </p>
                 </div>
               </div>
             ))}

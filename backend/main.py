@@ -412,19 +412,34 @@ def conduct_draw(chit_id: str, payload: DrawRequest, user_id: str = Depends(get_
     add_missing_month_payments(chit, db)
     db.flush()
     members = db.query(Member).filter(Member.chit_fund_id == chit_id).with_for_update().all()
-    paid_ids = {
-        m_id for (m_id,) in db.query(Payment.member_id).filter(
-            Payment.chit_fund_id == chit_id,
-            Payment.month == month,
-            Payment.is_paid.is_(True),
-        )
-    }
+    paid_rows = db.query(Payment.member_id, Payment.amount).filter(
+        Payment.chit_fund_id == chit_id,
+        Payment.month == month,
+        Payment.is_paid.is_(True),
+    ).all()
+    paid_ids = {m_id for (m_id, _) in paid_rows}
     unpaid = [m for m in members if m.id not in paid_ids]
-    if unpaid:
+    if unpaid and not payload.allow_unpaid:
         names = ", ".join(m.name for m in unpaid)
         raise HTTPException(
             status_code=409,
             detail=f"Every member must pay for month {month} before the draw. Still unpaid: {names}",
+        )
+    if not paid_rows:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Nobody has paid for month {month} yet, so there is no pot to draw.",
+        )
+    # The pot is only what was actually paid, worked out here and never
+    # taken from the client.
+    pot_amount = sum(amount for (_, amount) in paid_rows)
+    if payload.expected_pot is not None and payload.expected_pot != pot_amount:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Payments changed since you looked: the pot for month {month} "
+                f"is now {pot_amount}. Please check and try again."
+            ),
         )
 
     eligible = [m for m in members if not m.has_won]
@@ -451,7 +466,15 @@ def conduct_draw(chit_id: str, payload: DrawRequest, user_id: str = Depends(get_
     winner.has_won = True
     winner.won_in_month = month
 
-    draw_result = DrawResult(chit_fund_id=chit.id, month=chit.current_month, winner_id=winner.id, winner_name=winner.name)
+    draw_result = DrawResult(
+        chit_fund_id=chit.id,
+        month=chit.current_month,
+        winner_id=winner.id,
+        winner_name=winner.name,
+        pot_amount=pot_amount,
+        paid_count=len(paid_rows),
+        drawn_with_unpaid=bool(unpaid),
+    )
     db.add(draw_result)
 
     chit.current_month += 1

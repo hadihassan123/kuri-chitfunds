@@ -85,6 +85,12 @@ class DrawResult(Base):
     winner_id = Column(String, nullable=False)
     winner_name = Column(String(100), nullable=False)
     drawn_at = Column(DateTime(timezone=True), server_default=func.now())
+    # What the winner actually receives: the sum of that month's paid
+    # contributions. Null for draws made before this was recorded.
+    pot_amount = Column(Integer, nullable=True)
+    paid_count = Column(Integer, nullable=True)
+    # True when the organizer drew before every member had paid.
+    drawn_with_unpaid = Column(Boolean, nullable=False, default=False, server_default="false")
 
     chit_fund = relationship("ChitFund", back_populates="draws")
 

@@ -52,6 +52,9 @@ function mapDraw(raw: Raw): DrawResult {
     winnerId: (raw.winner_id ?? raw.winnerId) as string,
     winnerName: (raw.winner_name ?? raw.winnerName) as string,
     drawnAt: (raw.drawn_at ?? raw.drawnAt) as string,
+    potAmount: (raw.pot_amount ?? raw.potAmount ?? undefined) as number | undefined,
+    paidCount: (raw.paid_count ?? raw.paidCount ?? undefined) as number | undefined,
+    drawnWithUnpaid: Boolean(raw.drawn_with_unpaid ?? raw.drawnWithUnpaid),
   };
 }
 
@@ -216,10 +219,18 @@ export const api = {
     return data.map(mapMember);
   },
 
-  async conductDraw(chitId: string, expectedMonth: number): Promise<DrawResult> {
+  async conductDraw(
+    chitId: string,
+    expectedMonth: number,
+    options: { allowUnpaid?: boolean; expectedPot?: number } = {},
+  ): Promise<DrawResult> {
     return mapDraw(await apiFetch<Raw>(`/api/chits/${chitId}/draw`, {
       method: 'POST',
-      body: JSON.stringify({ expected_month: expectedMonth }),
+      body: JSON.stringify({
+        expected_month: expectedMonth,
+        allow_unpaid: options.allowUnpaid ?? false,
+        expected_pot: options.expectedPot,
+      }),
     }));
   },
 
